@@ -1,4 +1,4 @@
-# PokeHunter.ps1 (v2) -- driver hunt + lineage tracing + "did you install this?" review. Elevated PS 5.1.
+# PokeHunter.ps1 (v2.1) -- driver hunt + lineage tracing + "did you install this?" review. Elevated PS 5.1.
 # Read-only except: output folder, quarantine COPIES, and (only when you answer N) disabling a non-boot service (reversible with -Undo).
 # Writes C:\DriverAudit\PokeDex\all_pokemon.csv in the v1 column layout, so PokeBall-Capture.ps1 still works on it.
 param(
@@ -27,6 +27,11 @@ if ($Undo) {
         Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$($_.Svc)" -Name Start -Value ([int]$_.PrevStart)
         Write-Host "restored $($_.Svc) Start=$($_.PrevStart)" }
     return }
+
+# ---------- audit trail (v2.1) ----------
+$runStamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+try { Start-Transcript -Path "$Out\runlog_$runStamp.txt" -Force | Out-Null } catch {}
+$scriptSha = try { (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash } catch { 'unknown' }
 
 # ---------- helpers ----------
 if (-not ('RegLW' -as [type])) {
@@ -83,6 +88,20 @@ function Get-PeImports($b) {      # names of imported functions, parsed from the
     } catch {}
     return $res }
 
+function Safe-Copy($src,$dest,$expected) {   # verified quarantine copy; never overwrites a different file
+    try {
+        $h1 = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
+        if ($expected -and ($h1 -ne $expected)) { return 'CHANGED-SINCE-SCAN' }
+        if (Test-Path -LiteralPath $dest) {
+            if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -eq $h1) { return 'already-quarantined' }
+            return 'DEST-EXISTS-DIFFERENT-HASH' }
+        Copy-Item -LiteralPath $src -Destination $dest
+        if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $h1) {
+            Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue; return 'COPY-HASH-MISMATCH' }
+        try { Set-ItemProperty -LiteralPath $dest -Name IsReadOnly -Value $true } catch {}
+        return 'verified'
+    } catch { return "COPY-ERROR: $($_.Exception.Message)" } }
+
 $impCats = [ordered]@{
   'PHYS-MEM'    = 'MmMapIoSpace|MmCopyMemory|MmGetPhysicalAddress|ZwMapViewOfSection'
   'PROC-ACCESS' = 'ZwTerminateProcess|PsLookupProcessByProcessId|ZwOpenProcess|KeStackAttachProcess|MmCopyVirtualMemory'
@@ -94,6 +113,12 @@ $lol  = Load-Hashes $LolDrivers
 $good = Load-Hashes $KnownGood
 $allow = Load-Hashes "$Out\allowlist.txt"
 Write-Host "Hash lists: LOLDrivers=$($lol.Count)  known-good=$($good.Count)  your-allowlist=$($allow.Count)" -ForegroundColor DarkGray
+if ($LolDrivers -and ($lol.Count -eq 0)) { Write-Host "WARNING: -LolDrivers given but no SHA256 hashes loaded (bad path or wrong file). LOLDRIVER-HASH check is OFF." -ForegroundColor Red }
+if ($KnownGood  -and ($good.Count -eq 0)) { Write-Host "WARNING: -KnownGood given but no SHA256 hashes loaded (bad path or wrong file). Baseline check is OFF." -ForegroundColor Red }
+# Is Windows' own signature engine working here? (Safe Mode often breaks catalog checks -> everything looks "unsigned")
+$sigEngineOk = $true; $probe = "$env:SystemRoot\System32\ntoskrnl.exe"
+if (Test-Path -LiteralPath $probe) { $sigEngineOk = ((Get-AuthenticodeSignature -LiteralPath $probe).Status -eq 'Valid') }
+if (-not $sigEngineOk) { Write-Host "WARNING: signature engine can't even verify ntoskrnl.exe. SIG-* results are NOT evidence on this boot; downgrading them to SIG-UNVERIFIABLE (+1). Hashes and imports still count." -ForegroundColor Red }
 
 # ---------- 1. trust / boot-config checks ----------
 $bcd = (bcdedit /enum '{current}' 2>&1) -join "`n"; $dbg = (bcdedit /dbgsettings 2>&1) -join "`n"
@@ -159,7 +184,7 @@ foreach ($pk in $pkgs) { $dir = Split-Path $pk.OriginalFileName -Parent
 foreach ($t in $targets.Values) { if ($t.Path) { $k = [IO.Path]::GetFileName($t.Path).ToLower(); if ($pkgBySys.ContainsKey($k)) { $t.Pkg = $pkgBySys[$k] } } }
 
 $items = New-Object System.Collections.ArrayList; $n = 0
-foreach ($t in $targets.Values) {
+foreach ($t in $targets.Values) { try {
     $n++; if ($n % 25 -eq 0) { Write-Progress -Activity "Scoring" -Status "$n / $($targets.Count)" -PercentComplete (100*$n/$targets.Count) }
     $exists = $t.Path -and (Test-Path -LiteralPath $t.Path)
     $sig=$null;$hash=$null;$ver=$null;$pe=$null;$imps=@();$bytes=$null
@@ -176,7 +201,7 @@ foreach ($t in $targets.Values) {
     $score = 0; $why = @(); $cats = @()
 
     if (-not $exists)                          { $score += 5; $why += 'FILE-MISSING' }
-    if ($exists -and $sig.Status -ne 'Valid')  { $score += 4; $why += "SIG-$($sig.Status)" }
+    if ($exists -and $sig.Status -ne 'Valid')  { if ($sigEngineOk) { $score += 4; $why += "SIG-$($sig.Status)" } else { $score += 1; $why += 'SIG-UNVERIFIABLE' } }
     if ($exists -and -not $msSigned)           { $score += 1; $why += 'NON-MS-SIGNER' }
     if ($exists -and -not $okDir)              { $score += 2; $why += 'ODD-PATH' }
     if ($exists -and -not $ver.CompanyName)    { $score += 1; $why += 'NO-COMPANY' }
@@ -215,7 +240,7 @@ foreach ($t in $targets.Values) {
         Score=$score; Why=($why -join ','); Name=$t.Name; State=$t.State; Start=$t.Start; Signer=$subj; SigStatus=$sig.Status
         Company=$ver.CompanyName; Dir=$dir; File=$t.Path; PEstamp=$pe; SHA256=$hash
         Svc=$t.Svc; Pkg=$(if ($t.Pkg) { $t.Pkg.Driver }); Provider=$(if ($t.Pkg) { $t.Pkg.ProviderName }); Class=$(if ($t.Pkg) { $t.Pkg.ClassName })
-        Imports=($cats -join '+'); InstallTime=$inst; Installer=$installer; SourceInf=$srcInf; Evidence=($evid -join ' ; '); Allowed=$allowed }) }
+        Imports=($cats -join '+'); InstallTime=$inst; Installer=$installer; SourceInf=$srcInf; Evidence=($evid -join ' ; '); Allowed=$allowed }) } catch { Add-Content "$Out\errors.txt" ("{0} :: {1}" -f $t.Path, $_.Exception.Message) } }
 $items | Sort-Object Score -Descending | Export-Csv "$Out\all_pokemon.csv" -NoTypeInformation
 Write-Host "`n=== TOP SCORES ===" -ForegroundColor Red
 $items | Sort-Object Score -Descending | Select-Object -First 15 | Format-Table Score,Name,Start,Why,Signer -AutoSize
@@ -253,11 +278,14 @@ Write-Host "`n$($cand.Count) candidate drivers in $($clusters.Count) install clu
 
 function Quarantine-Item($it,$cid) {
     $dest = Join-Path $Quarantine "$($it.SHA256).sys.quar"
-    Copy-Item -LiteralPath $it.File -Destination $dest -Force
-    $prev = ''; $act = 'copied'
+    $cp = Safe-Copy $it.File $dest $it.SHA256
+    if ($cp -notin 'verified','already-quarantined') {
+        Write-Host "   -> $($it.Name): NOT quarantined ($cp). Nothing changed for this item." -ForegroundColor Red
+        Add-Content "$Out\errors.txt" "quarantine $($it.Name): $cp"; return }
+    $prev = ''; $act = "copied ($cp)"
     if ($it.Svc -and $it.Start -notin 'Boot','System') {
         $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$($it.Svc)"
-        if (Test-Path $k) { $prev = (Get-ItemProperty $k).Start; Set-ItemProperty $k -Name Start -Value 4; $act = 'copied + service disabled' } }
+        if (Test-Path $k) { $prev = (Get-ItemProperty $k).Start; Set-ItemProperty $k -Name Start -Value 4; $act = "copied ($cp) + service disabled" } }
     elseif ($it.Svc) { $act = 'copied ONLY (boot/system-start driver: remove OFFLINE, do not disable in place)' }
     [PSCustomObject]@{ Time=(Get-Date).ToUniversalTime().ToString('u'); Cluster=$cid; Name=$it.Name; Svc=$it.Svc; PrevStart=$prev; SHA256=$it.SHA256; Original=$it.File; Quarantined=$dest; Action=$act } |
         Export-Csv "$Out\quarantine_manifest.csv" -Append -NoTypeInformation
@@ -270,7 +298,7 @@ foreach ($cl in $clusters) {
     $lo = if ($cl.Start) { $cl.Start.AddMinutes(-10) }; $hi = if ($cl.End) { $cl.End.AddMinutes(10) }
     $inWin = { param($t) $lo -and $t -and $t -ge $lo -and $t -le $hi }
     $near7045 = @($all7045 | Where-Object { & $inWin $_.Time })
-    $nearSetup = @($setup   | Where-Object { & $inWin $_.Time -and ($_.Src -or $_.Oem) })
+    $nearSetup = @($setup   | Where-Object { (& $inWin $_.Time) -and ($_.Src -or $_.Oem) })
     $nearUsb  = @($usb      | Where-Object { & $inWin $_.Time })
     $nearCert = @($certs    | Where-Object { & $inWin $_.Time })
     $nearPf   = @($pf       | Where-Object { & $inWin $_.Time })
@@ -289,6 +317,7 @@ foreach ($cl in $clusters) {
         [void]$sb2.AppendLine("      evidence: $($it.Evidence)") }
     [void]$sb2.AppendLine("  installed by account(s): $(if ($accts) { $accts -join ', ' } else { 'not recorded' })")
     [void]$sb2.AppendLine("  install source(s):       $(if ($srcs) { $srcs -join ', ' } else { 'not recorded' })")
+    if ($nearSetup.Count) { [void]$sb2.AppendLine("  driver installs logged around then (setupapi): " + (($nearSetup | Select-Object -First 12 | ForEach-Object { "$($_.Oem) <- $($_.Src)" }) -join '; ')) }
     if ($nearUsb.Count)   { [void]$sb2.AppendLine("  USB devices seen around then: " + (($nearUsb | ForEach-Object { "$($_.Desc) [$($_.Dev)]" }) -join '; ')) }
     if ($nearPf.Count)    { [void]$sb2.AppendLine("  programs that ran around then: " + (($nearPf | Select-Object -First 15 | ForEach-Object { $_.Name }) -join ', ')) }
     if ($near7045.Count)  { [void]$sb2.AppendLine("  services installed around then: " + (($near7045 | ForEach-Object { "$($_.Service) <- $($_.Account)" }) -join '; ')) }
@@ -303,4 +332,14 @@ foreach ($cl in $clusters) {
         'N' { foreach ($it in $cl.Items) { if ($it.File -and (Test-Path -LiteralPath $it.File)) { Quarantine-Item $it $cn } } }
         'U' { Add-Content "$Out\held.txt" ("cluster $cn : " + (($cl.Items | ForEach-Object { $_.Name }) -join ', ')); Write-Host "   held, nothing changed." -ForegroundColor Yellow }
         default { } } }
-Write-Host "`nDone. all_pokemon.csv, dossiers\, bcd_debug.txt, network_trust.txt, quarantine_manifest.csv in $Out ; copies in $Quarantine" -ForegroundColor Green
+# ---------- evidence integrity (v2.1) ----------
+$info = [ordered]@{ Version='2.1'; RunUtc=(Get-Date).ToUniversalTime().ToString('u'); Host=$env:COMPUTERNAME
+    OS=(Get-CimInstance Win32_OperatingSystem).Version; ScriptSha256=$scriptSha; SignatureEngineOk=$sigEngineOk; Trust=$trust
+    Drivers=$items.Count; Candidates=$cand.Count; Clusters=@($clusters).Count; LolHashes=$lol.Count; KnownGoodHashes=$good.Count
+    Params=@{ MinScore=$MinScore; ClusterMinutes=$ClusterMinutes; NoPrompt=[bool]$NoPrompt } }
+$info | ConvertTo-Json -Depth 5 | Set-Content "$Out\run_info.json"
+Get-ChildItem $Out -File -Recurse | Where-Object { $_.Name -ne 'SHA256SUMS.txt' -and $_.Name -notlike 'runlog_*' } |
+    ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.FullName.Substring($Out.Length + 1) } |
+    Set-Content "$Out\SHA256SUMS.txt"
+try { Stop-Transcript | Out-Null } catch {}
+Write-Host "`nDone. all_pokemon.csv, dossiers\, bcd_debug.txt, network_trust.txt, quarantine_manifest.csv, run_info.json, SHA256SUMS.txt, runlog_*.txt in $Out ; copies in $Quarantine" -ForegroundColor Green
