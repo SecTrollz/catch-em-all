@@ -1,4 +1,4 @@
-# Poke Driver-Hunt Toolkit
+# Pokémon Driver-Hunt Toolkit
 
 Gotta catch 'em all. Except these Pokémon are kernel drivers, and some of them are trying to fuck with your machine.
 
