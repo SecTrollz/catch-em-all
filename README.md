@@ -1,4 +1,4 @@
-# Wild driver Pokémon Hunting
+# Poke Driver-Hunt Toolkit
 
 Gotta catch 'em all. Except these Pokémon are kernel drivers, and some of them are trying to fuck with your machine.
 
@@ -25,6 +25,37 @@ So the goal: find the most dangerous drivers, find what the suspicious ones have
 | `PokeHunter.ps1` | The main hunt. Lists every kernel driver, scores it, reads its imports, traces its install lineage, groups the related ones, asks you "did YOU install these?", and quarantines what you don't recognize. Replaces the old `PokeDex-DriverHunt.ps1`. |
 | `Poke-Radar.ps1` | The ultrasonic super radar. Runs in its own window and screams when new processes, drivers, services, certs, USB devices or driver installs show up. |
 | `PokeBall-Capture.ps1` | Optional second pass. Pulls strings from the worst offenders, subtracts everything found in clean drivers, and sweeps the disk for other files carrying the leftovers. |
+
+---
+
+## New here? How to get into Safe Mode
+
+You can't hunt in the dark if you can't get in the building. Safe Mode loads the bare minimum, so a lot of junk stays asleep, and anything weird that does run sticks out.
+
+**Which one to pick:**
+- **Safe Mode with Networking** if you need the internet (to grab files, etc.). Wi-Fi usually does *not* work in Safe Mode, so plug in Ethernet.
+- **Safe Mode (minimal)** if you don't need the network.
+- **Safe Mode with Command Prompt** if you want a bare command line instead of the desktop.
+
+**Easiest way, from inside Windows:**
+1. Hold **Shift** and click **Restart** (Start menu > Power, or the power button on the sign-in screen).
+2. Go to **Troubleshoot > Advanced options > Startup Settings > Restart**.
+3. When the list shows up, press **4** (Safe Mode), **5** (Safe Mode with Networking) or **6** (Safe Mode with Command Prompt).
+
+**Other ways in:**
+- **Settings:** System > Recovery > Advanced startup > Restart now (Windows 10: Update & Security > Recovery). Then same steps as above.
+- **msconfig:** Win+R, type `msconfig`, **Boot** tab, tick **Safe boot** (Minimal or Network), reboot. **This sticks.** You'll keep booting into Safe Mode until you go back and untick it.
+- **Windows won't boot at all:** power the machine off hard during the Windows logo, three times in a row. The third time it drops into the recovery menu, and you pick up at Troubleshoot > Advanced options > Startup Settings.
+
+**Heads up on BitLocker:** if your drive is encrypted, Windows may ask for your **BitLocker recovery key** when you restart into recovery. Know where it is before you start (your Microsoft account's devices page is the usual place).
+
+**Getting an elevated PowerShell in Safe Mode (the kit needs this):**
+1. Press **Ctrl+Shift+Esc** to open Task Manager.
+2. **File > Run new task**, type `powershell`, tick **Create this task with administrative privileges**, hit OK.
+
+**Getting back out:** just restart normally. If you used `msconfig`, untick Safe boot first.
+
+You know you're in when you see **"Safe Mode"** in the screen corners and everything looks low-res and ugly. That's normal. Welcome to the hunt.
 
 ---
 
