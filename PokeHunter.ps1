@@ -285,7 +285,17 @@ function Quarantine-Item($it,$cid) {
     $prev = ''; $act = "copied ($cp)"
     if ($it.Svc -and $it.Start -notin 'Boot','System') {
         $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$($it.Svc)"
-        if (Test-Path $k) { $prev = (Get-ItemProperty $k).Start; Set-ItemProperty $k -Name Start -Value 4; $act = "copied ($cp) + service disabled" } }
+        $pv = if (Test-Path -LiteralPath $k) { Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue } else { $null }
+        $curStart = if ($pv) { $pv.Start -as [int] } else { $null }
+        if ($null -eq $curStart) {
+            $act = "copied ($cp) -- Start not readable, service NOT touched"
+        } elseif ($curStart -eq 4) {
+            $act = "copied ($cp) -- service already disabled"
+        } else {
+            $prev = $curStart
+            Set-ItemProperty -LiteralPath $k -Name Start -Value 4
+            $act = "copied ($cp) + service disabled (was Start=$prev)"
+        } }
     elseif ($it.Svc) { $act = 'copied ONLY (boot/system-start driver: remove OFFLINE, do not disable in place)' }
     [PSCustomObject]@{ Time=(Get-Date).ToUniversalTime().ToString('u'); Cluster=$cid; Name=$it.Name; Svc=$it.Svc; PrevStart=$prev; SHA256=$it.SHA256; Original=$it.File; Quarantined=$dest; Action=$act } |
         Export-Csv "$Out\quarantine_manifest.csv" -Append -NoTypeInformation
